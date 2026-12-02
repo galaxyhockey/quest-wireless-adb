@@ -12,7 +12,7 @@
 <h1>Quest Wireless ADB</h1>
 <ol>
   <li>Quest must be in Developer Mode (Meta Horizon phone app → Devices → Headset settings → Developer Mode).</li>
-  <li>Plug the Quest into this Chromebook with a USB cable. If ChromeOS offers to connect it to Linux, dismiss that.</li>
+  <li>Plug the Quest into this device (Chromebook or Android phone) with a USB cable. On ChromeOS, if it offers to connect the Quest to Linux, dismiss that.</li>
   <li>Click the button, pick the Quest, then put the headset on and accept <b>Allow USB debugging</b>.</li>
 </ol>
 <p>
@@ -23,9 +23,11 @@
 <p><small>Resets when the Quest reboots — just run this again. Everything happens in your browser over USB; nothing is uploaded.</small></p>
 
 <script type="module">
-  import { Adb, AdbDaemonTransport } from "https://esm.sh/@yume-chan/adb@2.6.4";
-  import { AdbDaemonWebUsbDeviceManager } from "https://esm.sh/@yume-chan/adb-daemon-webusb@2.3.2?deps=@yume-chan/adb@2.6.4";
-  import AdbWebCredentialStore from "https://esm.sh/@yume-chan/adb-credential-web@2.1.0?deps=@yume-chan/adb@2.6.4";
+  // jsDelivr, not esm.sh: esm.sh splits stream-extra into two copies of its Consumable class,
+  // which makes every USB write go out empty.
+  import { Adb, AdbDaemonTransport } from "https://cdn.jsdelivr.net/npm/@yume-chan/adb@2.6.4/+esm";
+  import { AdbDaemonWebUsbDeviceManager } from "https://cdn.jsdelivr.net/npm/@yume-chan/adb-daemon-webusb@2.3.2/+esm";
+  import AdbWebCredentialStore from "https://cdn.jsdelivr.net/npm/@yume-chan/adb-credential-web@2.1.0/+esm";
 
   const $ = (id) => document.getElementById(id);
   const log = (msg) => ($("log").textContent += msg + "\n");
@@ -44,37 +46,7 @@
       if (!device) return log("No device selected.");
       log(`Connecting to ${device.name || device.serial}…`);
 
-      // Diagnostics: show every raw USB transfer until we're authorized.
-      const raw = device.raw;
-      let trace = true;
-      for (const fn of ["transferIn", "transferOut"]) {
-        const orig = raw[fn].bind(raw);
-        raw[fn] = async (ep, arg) => {
-          try {
-            const r = await orig(ep, arg);
-            if (trace) log(`  usb ${fn} ep${ep}: ${r.status} ${r.data ? r.data.byteLength : r.bytesWritten}B`);
-            return r;
-          } catch (e) {
-            if (trace) log(`  usb ${fn} ep${ep} failed: ${e.name}: ${e.message}`);
-            throw e;
-          }
-        };
-      }
-
-      // Like desktop adb: reset the port and clear the endpoints so a half-finished
-      // earlier session on the Quest side can't leave it ignoring us.
-      await raw.open();
-      try {
-        await raw.reset();
-        await new Promise((r) => setTimeout(r, 500));
-        log("USB reset ok.");
-      } catch (e) {
-        log(`(USB reset skipped: ${e.message})`);
-      }
       const connection = await device.connect();
-      log(`Claimed ADB interface (in ep${connection.inEndpoint.endpointNumber}, out ep${connection.outEndpoint.endpointNumber}).`);
-      await raw.clearHalt("in", connection.inEndpoint.endpointNumber).catch(() => {});
-      await raw.clearHalt("out", connection.outEndpoint.endpointNumber).catch(() => {});
       log("Contacting the Quest over USB…");
       // The library only touches the key store after the Quest answers, so use that to tell
       // "Quest is silent" apart from "Quest is waiting for you to accept the prompt".
@@ -97,7 +69,6 @@
           },
         },
       }).finally(() => clearTimeout(silent)));
-      trace = false;
       log("Authorized.");
 
       // Grab the IP first: switching to TCP restarts adbd and drops this USB session.
