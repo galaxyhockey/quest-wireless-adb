@@ -44,7 +44,37 @@
       if (!device) return log("No device selected.");
       log(`Connecting to ${device.name || device.serial}…`);
 
+      // Diagnostics: show every raw USB transfer until we're authorized.
+      const raw = device.raw;
+      let trace = true;
+      for (const fn of ["transferIn", "transferOut"]) {
+        const orig = raw[fn].bind(raw);
+        raw[fn] = async (ep, arg) => {
+          try {
+            const r = await orig(ep, arg);
+            if (trace) log(`  usb ${fn} ep${ep}: ${r.status} ${r.data ? r.data.byteLength : r.bytesWritten}B`);
+            return r;
+          } catch (e) {
+            if (trace) log(`  usb ${fn} ep${ep} failed: ${e.name}: ${e.message}`);
+            throw e;
+          }
+        };
+      }
+
+      // Like desktop adb: reset the port and clear the endpoints so a half-finished
+      // earlier session on the Quest side can't leave it ignoring us.
+      await raw.open();
+      try {
+        await raw.reset();
+        await new Promise((r) => setTimeout(r, 500));
+        log("USB reset ok.");
+      } catch (e) {
+        log(`(USB reset skipped: ${e.message})`);
+      }
       const connection = await device.connect();
+      log(`Claimed ADB interface (in ep${connection.inEndpoint.endpointNumber}, out ep${connection.outEndpoint.endpointNumber}).`);
+      await raw.clearHalt("in", connection.inEndpoint.endpointNumber).catch(() => {});
+      await raw.clearHalt("out", connection.outEndpoint.endpointNumber).catch(() => {});
       log("Contacting the Quest over USB…");
       // The library only touches the key store after the Quest answers, so use that to tell
       // "Quest is silent" apart from "Quest is waiting for you to accept the prompt".
@@ -67,6 +97,7 @@
           },
         },
       }).finally(() => clearTimeout(silent)));
+      trace = false;
       log("Authorized.");
 
       // Grab the IP first: switching to TCP restarts adbd and drops this USB session.
