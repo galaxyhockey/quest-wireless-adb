@@ -45,12 +45,29 @@
       log(`Connecting to ${device.name || device.serial}…`);
 
       const connection = await device.connect();
-      log("Waiting for authorization — check inside the headset for the USB debugging prompt…");
+      log("Contacting the Quest over USB…");
+      // The library only touches the key store after the Quest answers, so use that to tell
+      // "Quest is silent" apart from "Quest is waiting for you to accept the prompt".
+      const store = new AdbWebCredentialStore("QuestWirelessADB");
+      let answered = false;
+      const silent = setTimeout(() => answered || log(
+        "No reply from the Quest yet. Unplug and replug the cable, make sure the headset is awake, then reload this page and retry."), 5000);
       const adb = new Adb(await AdbDaemonTransport.authenticate({
         serial: device.serial,
         connection,
-        credentialStore: new AdbWebCredentialStore("Quest Wireless ADB"),
-      }));
+        credentialStore: {
+          generateKey: () => store.generateKey(),
+          iterateKeys() {
+            if (!answered) {
+              answered = true;
+              log("Quest answered and wants authorization. Put the headset ON now (the prompt only shows while it's worn) " +
+                "and accept \"Allow USB debugging\". If you don't see it, open the headset's notifications.");
+            }
+            return store.iterateKeys();
+          },
+        },
+      }).finally(() => clearTimeout(silent)));
+      log("Authorized.");
 
       // Grab the IP first: switching to TCP restarts adbd and drops this USB session.
       const ip = (await adb.subprocess.noneProtocol.spawnWaitText("ip -4 addr show wlan0"))
