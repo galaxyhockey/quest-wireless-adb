@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quest Wireless ADB</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; color-scheme: light dark; }
+  button { font: inherit; padding: .6rem 1.2rem; cursor: pointer; }
+  pre { padding: 1rem; border: 1px solid #8884; border-radius: 6px; white-space: pre-wrap; min-height: 6rem; }
+</style>
+
+<h1>Quest Wireless ADB</h1>
+<ol>
+  <li>Quest must be in Developer Mode (Meta Horizon phone app → Devices → Headset settings → Developer Mode).</li>
+  <li>Plug the Quest into this Chromebook with a USB cable. If ChromeOS offers to connect it to Linux, dismiss that.</li>
+  <li>Click the button, pick the Quest, then put the headset on and accept <b>Allow USB debugging</b>.</li>
+</ol>
+<p>
+  <label>Port <input id="port" type="number" value="5555" min="1024" max="65535" style="width:6rem;font:inherit"></label>
+  <button id="go">Enable wireless debugging</button>
+</p>
+<pre id="log" aria-live="polite"></pre>
+<p><small>Resets when the Quest reboots — just run this again. Everything happens in your browser over USB; nothing is uploaded.</small></p>
+
+<script type="module">
+  import { Adb, AdbDaemonTransport } from "https://esm.sh/@yume-chan/adb@2.6.4";
+  import { AdbDaemonWebUsbDeviceManager } from "https://esm.sh/@yume-chan/adb-daemon-webusb@2.3.2?deps=@yume-chan/adb@2.6.4";
+  import AdbWebCredentialStore from "https://esm.sh/@yume-chan/adb-credential-web@2.1.0?deps=@yume-chan/adb@2.6.4";
+
+  const $ = (id) => document.getElementById(id);
+  const log = (msg) => ($("log").textContent += msg + "\n");
+
+  $("go").onclick = async () => {
+    $("log").textContent = "";
+    $("go").disabled = true;
+    try {
+      const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
+      if (!manager) throw new Error("WebUSB isn't available. Use Chrome, and open this page over https:// or localhost.");
+
+      const port = $("port").valueAsNumber;
+      if (!(port >= 1024 && port <= 65535)) throw new Error("Port must be 1024–65535.");
+
+      const device = await manager.requestDevice();
+      if (!device) return log("No device selected.");
+      log(`Connecting to ${device.name || device.serial}…`);
+
+      const connection = await device.connect();
+      log("Waiting for authorization — check inside the headset for the USB debugging prompt…");
+      const adb = new Adb(await AdbDaemonTransport.authenticate({
+        serial: device.serial,
+        connection,
+        credentialStore: new AdbWebCredentialStore("Quest Wireless ADB"),
+      }));
+
+      // Grab the IP first: switching to TCP restarts adbd and drops this USB session.
+      const ip = (await adb.subprocess.noneProtocol.spawnWaitText("ip -4 addr show wlan0"))
+        .match(/inet (\d+\.\d+\.\d+\.\d+)/)?.[1];
+
+      try {
+        log((await adb.tcpip.setPort(port)).trim());
+      } catch (e) {
+        // adbd may restart before replying; that still means it worked.
+        log(`(connection dropped while restarting adbd: ${e.message})`);
+      }
+      adb.close().catch(() => {});
+
+      log(ip
+        ? `\nDone. Connect with:\n  adb connect ${ip}:${port}`
+        : `\nWireless ADB enabled on port ${port}, but the Quest has no Wi-Fi address — connect it to Wi-Fi, then: adb connect <quest-ip>:${port}`);
+    } catch (e) {
+      log("Error: " + e.message +
+        (/claim|in use|access denied/i.test(e.message)
+          ? "\nSomething else is holding the USB device. Stop any running adb server (adb kill-server), un-share the device from Linux, replug, and retry."
+          : ""));
+    } finally {
+      $("go").disabled = false;
+    }
+  };
+</script>
+</html>
